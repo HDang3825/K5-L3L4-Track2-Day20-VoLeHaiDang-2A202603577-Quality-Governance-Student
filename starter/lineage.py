@@ -34,7 +34,11 @@ def build_run_event(context: RunContext, event_type: str, inputs: list[DatasetRe
     if event_type not in {"START", "COMPLETE", "FAIL"}:
         raise ValueError("Loại sự kiện lineage chưa được hỗ trợ")
     sources = [dataset(ref) for ref in sorted(inputs)]
-    raise NotImplementedError("TODO CP4: build_run_event")
+    if event_type == "COMPLETE":
+        targets = [dataset(ref, column_lineage_facet(ref, column_edges)) for ref in sorted(outputs)]
+    else:
+        targets = []
+    return to_wire(context, event_type, sources, targets)
 
 
 def trace_impact(events: list[dict], origin: ColumnRef, run_ids: set[str],
@@ -50,4 +54,31 @@ def trace_impact(events: list[dict], origin: ColumnRef, run_ids: set[str],
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và Ch5 s45–s58, Ch7 s75–s77 và s96.
     """
-    raise NotImplementedError("TODO CP4: trace_impact")
+    observed: set[ColumnEdge] = set()
+    for event in events:
+        if event.get("eventType") != "COMPLETE":
+            continue
+        if event.get("run", {}).get("runId") not in run_ids:
+            continue
+        for out in event.get("outputs", []):
+            out_name = out["name"]
+            fields = out.get("facets", {}).get("columnLineage", {}).get("fields", {})
+            for target_field, info in fields.items():
+                for inp in info.get("inputFields", []):
+                    observed.add(ColumnEdge(
+                        ColumnRef(inp["namespace"], inp["name"], inp["field"]),
+                        ColumnRef(out["namespace"], out_name, target_field),
+                    ))
+    observed_sorted = sorted(observed)
+    coverage = f"{len(observed & expected_edges)}/{len(expected_edges)}"
+    confirmed_paths = reachable(origin, observed)
+    all_paths = reachable(origin, observed | expected_edges)
+    impacts: dict[str, str] = {}
+    paths: dict[str, list[ColumnRef]] = {}
+    for col, path in all_paths.items():
+        if col == origin:
+            continue
+        key = f"{col.name}/{col.field}"
+        paths[key] = path
+        impacts[key] = "CONFIRMED_IMPACT" if col in confirmed_paths else "POSSIBLE_IMPACT"
+    return ImpactResult(coverage=coverage, observed_edges=observed_sorted, impacts=impacts, paths=paths)
